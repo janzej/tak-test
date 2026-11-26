@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     name: macOS ${{ matrix.variant }}
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
@@ -23,13 +23,13 @@ jobs:
             au_code: Tk7t
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # Starejsi Xcode = vecja moznost, da plugin dela na El Capitanu
       - name: Izberi Xcode
         run: |
           ls -d /Applications/Xcode*.app || true
-          for x in 15.4 15.3 15.2 15.1 15.0.1 16.0 16.1 16.2; do
+          for x in 16.0 16.1 16.2 16.3 16.4; do
             if [ -d "/Applications/Xcode_$x.app" ]; then
               sudo xcode-select -s "/Applications/Xcode_$x.app"
               break
@@ -97,7 +97,7 @@ jobs:
           ditto -c -k dist/pkg "dist/TAK-Test-${{ matrix.variant }}.zip"
           ls -la dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: TAK-Test-${{ matrix.variant }}
           path: dist/*.zip
@@ -105,17 +105,27 @@ jobs:
   release:
     name: Objavi za prenos
     needs: build
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
-      - run: ls -la dist
+      - name: Ali je kaj za objaviti?
+        id: check
+        run: |
+          ls -la dist || true
+          if ls dist/*.zip >/dev/null 2>&1; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nobena gradnja ni uspela, zato ni kaj objaviti."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - uses: softprops/action-gh-release@v2
+      - if: steps.check.outputs.ok == 'true'
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: test-build
           name: TAK Test (zadnja gradnja)
