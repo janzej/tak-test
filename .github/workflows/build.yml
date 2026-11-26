@@ -1,0 +1,127 @@
+name: Zgradi TAK Test
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: macOS ${{ matrix.variant }}
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: J8
+            juce_tag: "8.0.14"
+            au_code: Tk8t
+          - variant: J7
+            juce_tag: "7.0.12"
+            au_code: Tk7t
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Starejsi Xcode = vecja moznost, da plugin dela na El Capitanu
+      - name: Izberi Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          for x in 15.4 15.3 15.2 15.1 15.0.1 16.0 16.1 16.2; do
+            if [ -d "/Applications/Xcode_$x.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_$x.app"
+              break
+            fi
+          done
+          xcodebuild -version
+
+      - name: Pripravi (CMake)
+        run: >
+          cmake -S . -B build -G Xcode
+          -DTAK_JUCE_TAG=${{ matrix.juce_tag }}
+          -DTAK_VARIANT=${{ matrix.variant }}
+
+      - name: Zgradi
+        run: cmake --build build --config Release -- -quiet
+
+      - name: Preveri Intel + Apple Silicon in macOS 10.11
+        run: |
+          set -e
+          ART=build/TAKTest_artefacts/Release
+          for bin in "$ART"/VST3/*.vst3/Contents/MacOS/* "$ART"/AU/*.component/Contents/MacOS/*; do
+            echo "== $bin"
+            lipo -info "$bin"
+            lipo -info "$bin" | grep -q x86_64
+            lipo -info "$bin" | grep -q arm64
+            info=$(otool -arch x86_64 -l "$bin" | grep -A4 -E "LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION")
+            echo "$info"
+            if echo "$info" | grep -qE "(version|minos) 10\.11"; then
+              echo "OK: Intel del zahteva macOS 10.11"
+            else
+              echo "NAPAKA: Intel del ne cilja na macOS 10.11"
+              exit 1
+            fi
+          done
+
+      - name: Ad-hoc podpis
+        run: |
+          ART=build/TAKTest_artefacts/Release
+          codesign --force --deep -s - "$ART"/VST3/*.vst3
+          codesign --force --deep -s - "$ART"/AU/*.component
+
+      - name: Test AU (auval)
+        continue-on-error: true
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/TAKTest_artefacts/Release/AU/*.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          sleep 2
+          auval -v aufx ${{ matrix.au_code }} Takk
+
+      - name: Test VST3 (pluginval)
+        continue-on-error: true
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          for p in build/TAKTest_artefacts/Release/VST3/*.vst3; do
+            pluginval.app/Contents/MacOS/pluginval --strictness-level 7 --skip-gui-tests --validate "$p"
+          done
+
+      - name: Zapakiraj
+        run: |
+          mkdir -p dist/pkg
+          cp -R build/TAKTest_artefacts/Release/VST3/*.vst3 dist/pkg/
+          cp -R build/TAKTest_artefacts/Release/AU/*.component dist/pkg/
+          ditto -c -k dist/pkg "dist/TAK-Test-${{ matrix.variant }}.zip"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TAK-Test-${{ matrix.variant }}
+          path: dist/*.zip
+
+  release:
+    name: Objavi za prenos
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: ls -la dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test-build
+          name: TAK Test (zadnja gradnja)
+          prerelease: true
+          files: dist/*.zip
+          body: |
+            Testna gradnja. Prenesi TAK-Test-J8.zip in TAK-Test-J7.zip.
+            .vst3 -> ~/Library/Audio/Plug-Ins/VST3
+            .component -> ~/Library/Audio/Plug-Ins/Components
